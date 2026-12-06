@@ -10,7 +10,8 @@ const isoDe = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, 
 const hojeISO = () => isoDe(new Date());
 const formatarData = (iso) => { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y}`; };
 const fmtTempo = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-const nomeEx = (e) => (e.ex && CATALOGO[e.ex] ? CATALOGO[e.ex].nome : e.name) || 'Sem nome';
+const nomeEx = (e) => e.name || CATALOGO[e.ex]?.nome || 'Sem nome';
+const semAcento = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 const resumo = (e) => `${e.sets || 0}×${e.reps || '?'}${e.weight ? ` · ${e.weight} kg` : ''}`;
 
 const animacao = (ex) => (ex && CATALOGO[ex]
@@ -55,6 +56,76 @@ let state = carregar();
 const salvar = () => localStorage.setItem(CHAVE, JSON.stringify(state));
 
 navigator.storage?.persist?.();
+
+// ---------- CSV do plano da semana ----------
+// Colunas: dia;treino;exercicio;series;repeticoes;carga_kg;descanso_s;observacao;catalogo
+// "catalogo" é o id do exercício em exercicios.js (opcional — sem ele, tenta casar pelo nome).
+
+const COLUNAS = ['dia', 'treino', 'exercicio', 'series', 'repeticoes', 'carga_kg', 'descanso_s', 'observacao', 'catalogo'];
+
+function lerCSV(txt) {
+  txt = txt.replace(/^﻿/, '');
+  const sep = txt.split('\n')[0].includes(';') ? ';' : ',';
+  const linhas = [];
+  let campo = '', linha = [], aspas = false;
+  for (let i = 0; i < txt.length; i++) {
+    const c = txt[i];
+    if (aspas) {
+      if (c === '"' && txt[i + 1] === '"') { campo += '"'; i++; }
+      else if (c === '"') aspas = false;
+      else campo += c;
+    } else if (c === '"') aspas = true;
+    else if (c === sep) { linha.push(campo); campo = ''; }
+    else if (c === '\n') { linha.push(campo); linhas.push(linha); linha = []; campo = ''; }
+    else if (c !== '\r') campo += c;
+  }
+  linha.push(campo);
+  linhas.push(linha);
+  return linhas.filter((l) => l.some((c) => c.trim()));
+}
+
+function planoDoCSV(txt) {
+  const [cabecalho = [], ...linhas] = lerCSV(txt);
+  const col = Object.fromEntries(cabecalho.map((c, i) => [semAcento(c), i]));
+  if (col.dia === undefined || col.exercicio === undefined) throw new Error('O CSV precisa das colunas "dia" e "exercicio".');
+  const pegar = (l, c) => (col[c] === undefined ? '' : (l[col[c]] ?? '').trim());
+  const porNome = Object.fromEntries(Object.entries(CATALOGO).map(([id, c]) => [semAcento(c.nome), id]));
+
+  const plan = Array.from({ length: 7 }, () => ({ title: '', exercises: [] }));
+  for (const l of linhas) {
+    const d = DIAS.findIndex((n) => semAcento(pegar(l, 'dia')).startsWith(semAcento(n).slice(0, 3)));
+    if (d < 0) throw new Error(`Dia não reconhecido: "${pegar(l, 'dia')}"`);
+    const nome = pegar(l, 'exercicio');
+    const ex = CATALOGO[pegar(l, 'catalogo')] ? pegar(l, 'catalogo') : porNome[semAcento(nome)] || '';
+    if (pegar(l, 'treino')) plan[d].title = pegar(l, 'treino');
+    plan[d].exercises.push({
+      id: uid(), ex, custom: !ex, name: nome,
+      sets: Number(pegar(l, 'series')) || 3,
+      reps: pegar(l, 'repeticoes'),
+      weight: pegar(l, 'carga_kg').replace(',', '.'),
+      rest: Number(pegar(l, 'descanso_s')) || 90,
+      notes: pegar(l, 'observacao'),
+    });
+  }
+  return plan;
+}
+
+function csvDoPlano() {
+  const q = (v) => { v = String(v ?? ''); return /[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  const linhas = [COLUNAS.join(';')];
+  state.plan.forEach((p, d) => p.exercises.forEach((e) => {
+    linhas.push([DIAS[d], p.title, nomeEx(e), e.sets, e.reps, e.weight, e.rest, e.notes, e.ex].map(q).join(';'));
+  }));
+  return '﻿' + linhas.join('\r\n'); // BOM: Excel abre os acentos certinho
+}
+
+function baixar(conteudo, nome, tipo) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([conteudo], { type: tipo }));
+  a.download = nome;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
 
 // ---------- Estado de tela ----------
 
@@ -319,11 +390,13 @@ function telaHistorico() {
 
   html += `<div class="card">
     <h3>Backup</h3>
-    <p class="sub">Seus dados ficam só neste celular. Exporte de vez em quando para não perder nada.</p>
+    <p class="sub">Seus dados ficam só neste celular. Exporte o backup de vez em quando para não perder nada.
+      O CSV tem só o treino da semana e abre no Excel.</p>
     <div class="row">
-      <button class="sec" data-act="exportar">Exportar</button>
-      <label class="botao-arquivo">Importar<input type="file" accept="application/json,.json" data-act="importar" hidden></label>
+      <button class="sec" data-act="exportar">Backup (JSON)</button>
+      <button class="sec" data-act="exportar-csv">Treino (CSV)</button>
     </div>
+    <label class="botao-arquivo">Importar backup ou CSV<input type="file" accept=".json,.csv,application/json,text/csv" data-act="importar" hidden></label>
   </div>`;
   return html;
 }
@@ -463,30 +536,38 @@ function acao(nome, el) {
       state.log = state.log.filter((l) => l.id !== el.dataset.id);
       break;
 
-    case 'exportar': {
-      const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = `treino-backup-${hojeISO()}.json`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    case 'exportar':
+      baixar(JSON.stringify(state, null, 2), `treino-backup-${hojeISO()}.json`, 'application/json');
       return;
-    }
+
+    case 'exportar-csv':
+      baixar(csvDoPlano(), `treino-semana-${hojeISO()}.csv`, 'text/csv;charset=utf-8');
+      return;
 
     case 'importar': {
       const arquivo = el.files[0];
       if (!arquivo) return;
+      el.value = ''; // permite escolher o mesmo arquivo de novo
       arquivo.text().then((txt) => {
+        const ehJSON = txt.replace(/^﻿/, '').trimStart().startsWith('{');
         try {
-          const s = JSON.parse(txt);
-          if (!valido(s)) throw new Error();
-          if (!confirm('Substituir todos os dados atuais por este backup?')) return;
-          state = normalizar(s);
+          if (ehJSON) {
+            const s = JSON.parse(txt);
+            if (!valido(s)) throw new Error('Backup inválido.');
+            if (!confirm('Substituir todos os dados atuais por este backup?')) return;
+            state = normalizar(s);
+          } else {
+            const plan = planoDoCSV(txt);
+            const qtd = plan.reduce((a, p) => a + p.exercises.length, 0);
+            if (!qtd) throw new Error('Nenhum exercício encontrado no CSV.');
+            if (!confirm(`Substituir o treino da semana por este CSV (${qtd} exercícios)? O histórico continua.`)) return;
+            state.plan = plan;
+          }
           salvar();
           render();
-          alert('Backup importado.');
-        } catch {
-          alert('Arquivo inválido.');
+          alert('Importado.');
+        } catch (err) {
+          alert(`Não deu para importar: ${err.message || 'arquivo inválido.'}`);
         }
       });
       return;

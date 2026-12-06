@@ -1,7 +1,7 @@
 // Service worker: deixa o app funcionar offline (útil na academia sem sinal).
 // Responde do cache na hora e atualiza em segundo plano.
 // Imagens dos exercícios entram no cache conforme aparecem na tela.
-const CACHE = 'treino-v2';
+const CACHE = 'treino-v3';
 const ARQUIVOS = ['./', './index.html', './style.css', './exercicios.js', './app.js', './manifest.webmanifest', './icon.svg', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {
