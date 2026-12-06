@@ -2,34 +2,51 @@
 
 const DIAS = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
 const CHAVE = 'gymapp:v1';
+const DESCANSOS = [30, 45, 60, 75, 90, 120, 150, 180, 240, 300];
 
 const uid = () => Math.random().toString(36).slice(2, 10);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const hojeISO = () => {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-};
+const isoDe = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const hojeISO = () => isoDe(new Date());
 const formatarData = (iso) => { const [y, m, d] = iso.split('-'); return `${d}/${m}/${y}`; };
+const fmtTempo = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+const nomeEx = (e) => (e.ex && CATALOGO[e.ex] ? CATALOGO[e.ex].nome : e.name) || 'Sem nome';
 const resumo = (e) => `${e.sets || 0}×${e.reps || '?'}${e.weight ? ` · ${e.weight} kg` : ''}`;
+
+const animacao = (ex) => (ex && CATALOGO[ex]
+  ? `<div class="anim"><img src="img/${ex}/0.jpg" alt=""><img src="img/${ex}/1.jpg" alt="" class="fim"></div>`
+  : '');
+const miniatura = (ex) => (ex && CATALOGO[ex] ? `<img class="mini" src="img/${ex}/0.jpg" alt="">` : '<span class="mini"></span>');
 
 // ---------- Estado ----------
 
 function estadoNovo() {
-  return {
-    plan: Array.from({ length: 7 }, () => ({ title: '', time: '', exercises: [] })),
-    log: [],
-    session: null,
-  };
+  return { plan: Array.from({ length: 7 }, () => ({ title: '', exercises: [] })), log: [], session: null };
 }
 
 function valido(s) {
   return s && Array.isArray(s.plan) && s.plan.length === 7 && Array.isArray(s.log ?? []);
 }
 
+// Completa campos que versões antigas não tinham.
+function normalizar(s) {
+  s = { log: [], session: null, ...s };
+  for (const dia of s.plan) {
+    delete dia.time;
+    for (const e of dia.exercises) {
+      e.ex ??= '';
+      e.rest ??= 90;
+      if (!e.ex && e.name) e.custom = true;
+    }
+  }
+  for (const it of s.session?.items ?? []) { it.ex ??= ''; it.rest ??= 90; }
+  return s;
+}
+
 function carregar() {
   try {
     const s = JSON.parse(localStorage.getItem(CHAVE));
-    if (valido(s)) return { log: [], session: null, ...s };
+    if (valido(s)) return normalizar(s);
   } catch { /* começa do zero */ }
   return estadoNovo();
 }
@@ -37,14 +54,13 @@ function carregar() {
 let state = carregar();
 const salvar = () => localStorage.setItem(CHAVE, JSON.stringify(state));
 
-// Pede ao navegador para não apagar os dados quando faltar espaço.
 navigator.storage?.persist?.();
 
 // ---------- Estado de tela ----------
 
 let aba = 'hoje';
-let diaEscolhido = new Date().getDay(); // dia mostrado em "Hoje"
-let diaEditando = new Date().getDay();  // dia aberto em "Semana"
+let diaEscolhido = new Date().getDay();
+let diaEditando = new Date().getDay();
 
 const $app = document.getElementById('app');
 
@@ -53,6 +69,108 @@ function render() {
   document.getElementById('titulo').textContent = { hoje: 'Hoje', semana: 'Minha semana', historico: 'Histórico' }[aba];
   $app.innerHTML = aba === 'hoje' ? telaHoje() : aba === 'semana' ? telaSemana() : telaHistorico();
 }
+
+// ---------- Som, vibração e tela ligada ----------
+
+let audio = null;
+
+// Precisa ser chamado num toque do usuário (regra dos navegadores para tocar som).
+function desbloquearAudio() {
+  try {
+    if (navigator.audioSession) navigator.audioSession.type = 'playback'; // iPhone: toca mesmo no modo silencioso
+    audio ??= new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state !== 'running') audio.resume();
+  } catch { /* sem som */ }
+}
+
+function bip() {
+  if (!audio) return;
+  const t = audio.currentTime;
+  [[0, 880], [0.3, 880], [0.6, 1320]].forEach(([d, freq]) => {
+    const o = audio.createOscillator();
+    const g = audio.createGain();
+    o.type = 'square';
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t + d);
+    g.gain.exponentialRampToValueAtTime(0.5, t + d + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + d + (d === 0.6 ? 0.45 : 0.2));
+    o.connect(g).connect(audio.destination);
+    o.start(t + d);
+    o.stop(t + d + 0.5);
+  });
+}
+
+let wakeLock = null;
+async function manterTelaLigada() {
+  if (!state.session || document.visibilityState !== 'visible' || wakeLock) return;
+  try {
+    wakeLock = await navigator.wakeLock?.request('screen');
+    wakeLock?.addEventListener('release', () => { wakeLock = null; });
+  } catch { /* não suportado */ }
+}
+function liberarTela() { wakeLock?.release(); wakeLock = null; }
+
+// ---------- Cronômetro de descanso ----------
+
+const $descanso = document.getElementById('descanso');
+const $dNome = document.getElementById('d-nome');
+const $dTempo = document.getElementById('d-tempo');
+const $dProg = document.getElementById('d-prog');
+let descanso = null; // { fim, total, nome }
+let intervalo = null;
+
+function iniciarDescanso(seg, nome) {
+  descanso = { fim: Date.now() + seg * 1000, total: seg, nome };
+  clearInterval(intervalo);
+  intervalo = setInterval(atualizarDescanso, 250);
+  atualizarDescanso();
+}
+
+function pararDescanso() {
+  descanso = null;
+  clearInterval(intervalo);
+  $descanso.hidden = true;
+  document.body.classList.remove('com-descanso');
+}
+
+function atualizarDescanso() {
+  if (!descanso) return;
+  const resta = Math.max(0, Math.ceil((descanso.fim - Date.now()) / 1000));
+  $descanso.hidden = false;
+  document.body.classList.add('com-descanso');
+
+  if (resta === 0) {
+    clearInterval(intervalo);
+    descanso = null;
+    bip();
+    navigator.vibrate?.([400, 150, 400, 150, 400]);
+    $descanso.classList.add('acabou');
+    $dNome.textContent = 'Descanso acabou';
+    $dTempo.textContent = 'Bora! 💪';
+    $dProg.style.width = '100%';
+    setTimeout(() => { if (!descanso) { pararDescanso(); $descanso.classList.remove('acabou'); } }, 5000);
+    return;
+  }
+  $descanso.classList.remove('acabou');
+  $dNome.textContent = `Descanso · ${descanso.nome}`;
+  $dTempo.textContent = fmtTempo(resta);
+  $dProg.style.width = `${(1 - resta / descanso.total) * 100}%`;
+}
+
+$descanso.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-d]');
+  if (!b) return;
+  if (b.dataset.d === 'pular') { pararDescanso(); $descanso.classList.remove('acabou'); return; }
+  if (!descanso) return;
+  const d = Number(b.dataset.d);
+  descanso.fim = Math.max(Date.now() + 1000, descanso.fim + d * 1000);
+  descanso.total = Math.max(descanso.total + d, 1);
+  atualizarDescanso();
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') { manterTelaLigada(); atualizarDescanso(); }
+});
 
 // ---------- Tela: Hoje ----------
 
@@ -86,8 +204,7 @@ function cardPlano(i) {
   }
   return `<div class="card">
     <h2>${esc(p.title || 'Treino de ' + DIAS[i])}</h2>
-    ${p.time ? `<p class="sub">⏰ ${esc(p.time)}</p>` : ''}
-    <ul class="lista">${p.exercises.map((e) => `<li><b>${esc(e.name || 'Sem nome')}</b><span>${resumo(e)}</span></li>`).join('')}</ul>
+    <ul class="lista">${p.exercises.map((e) => `<li>${miniatura(e.ex)}<b>${esc(nomeEx(e))}</b><span>${resumo(e)}</span></li>`).join('')}</ul>
     <button class="primario" data-act="comecar" data-dia="${i}">Começar treino</button>
   </div>`;
 }
@@ -102,11 +219,12 @@ function telaSessao(s) {
   s.items.forEach((it, k) => {
     const completo = it.done.length && it.done.every(Boolean);
     html += `<div class="card ex ${completo ? 'completo' : ''}">
+      ${animacao(it.ex)}
       <div class="ex-top">
-        <h3>${esc(it.name || 'Sem nome')}</h3>
+        <h3>${esc(it.name)}</h3>
         <label class="kg"><input type="number" inputmode="decimal" step="0.5" min="0" value="${esc(it.weight)}" data-act="peso" data-k="${k}"> kg</label>
       </div>
-      <p class="sub">${esc(it.reps || '?')} repetições${it.notes ? ' · ' + esc(it.notes) : ''}</p>
+      <p class="sub">${esc(it.reps || '?')} repetições · descanso ${fmtTempo(it.rest)}${it.notes ? ' · ' + esc(it.notes) : ''}</p>
       <div class="series">${it.done.map((d, j) => `<button class="serie ${d ? 'on' : ''}" data-act="serie" data-k="${k}" data-j="${j}">${j + 1}</button>`).join('')}</div>
     </div>`;
   });
@@ -120,9 +238,20 @@ function telaSessao(s) {
 
 // ---------- Tela: Semana ----------
 
+function seletorExercicio(e, k) {
+  const outro = e.custom && !e.ex;
+  return `<select data-act="escolher-ex" data-k="${k}">
+    <option value="" ${!e.ex && !outro ? 'selected' : ''} disabled>Escolha o exercício…</option>
+    ${Object.entries(GRUPOS).map(([grupo, lista]) => `<optgroup label="${esc(grupo)}">
+      ${lista.map(([id, nome]) => `<option value="${id}" ${e.ex === id ? 'selected' : ''}>${esc(nome)}</option>`).join('')}
+    </optgroup>`).join('')}
+    <option value="__outro" ${outro ? 'selected' : ''}>Outro (digitar nome)</option>
+  </select>
+  ${outro ? `<input data-e="name" data-k="${k}" value="${esc(e.name)}" placeholder="Nome do exercício">` : ''}`;
+}
+
 function telaSemana() {
   const p = state.plan[diaEditando];
-  const nomes = [...new Set(state.plan.flatMap((d) => d.exercises.map((e) => e.name.trim())).filter(Boolean))].sort();
   const outrosDias = DIAS.map((d, i) => ({ d, i })).filter(({ i }) => i !== diaEditando && state.plan[i].exercises.length);
 
   return `
@@ -130,20 +259,23 @@ function telaSemana() {
 
     <div class="card">
       <h2>${DIAS[diaEditando]}</h2>
-      <div class="grid2">
-        <label>Nome do treino<input data-f="title" value="${esc(p.title)}" placeholder="Ex: Peito e tríceps"></label>
-        <label>Horário<input type="time" data-f="time" value="${esc(p.time)}"></label>
-      </div>
+      <label>Nome do treino<input data-f="title" value="${esc(p.title)}" placeholder="Ex: Peito e tríceps"></label>
       ${p.exercises.length ? '' : '<p class="sub">Sem exercícios = dia de descanso.</p>'}
     </div>
 
     ${p.exercises.map((e, k) => `
       <div class="card">
-        <input list="nomes" data-e="name" data-k="${k}" value="${esc(e.name)}" placeholder="Nome do exercício">
-        <div class="grid3">
+        ${animacao(e.ex)}
+        ${seletorExercicio(e, k)}
+        <div class="grid2">
           <label>Séries<input type="number" inputmode="numeric" min="1" max="20" data-e="sets" data-k="${k}" value="${esc(e.sets)}"></label>
           <label>Repetições<input data-e="reps" data-k="${k}" value="${esc(e.reps)}" placeholder="10 ou 8-12"></label>
           <label>Carga (kg)<input type="number" inputmode="decimal" step="0.5" min="0" data-e="weight" data-k="${k}" value="${esc(e.weight)}"></label>
+          <label>Descanso
+            <select data-e="rest" data-k="${k}">
+              ${[...new Set([...DESCANSOS, Number(e.rest)])].sort((a, b) => a - b).map((s) => `<option value="${s}" ${Number(e.rest) === s ? 'selected' : ''}>${fmtTempo(s)}</option>`).join('')}
+            </select>
+          </label>
         </div>
         <input data-e="notes" data-k="${k}" value="${esc(e.notes)}" placeholder="Observação (opcional)">
         <div class="row acoes">
@@ -157,15 +289,13 @@ function telaSemana() {
     ${outrosDias.length ? `<select data-act="copiar-de">
       <option value="">Copiar treino de outro dia…</option>
       ${outrosDias.map(({ d, i }) => `<option value="${i}">${d}${state.plan[i].title ? ' — ' + esc(state.plan[i].title) : ''}</option>`).join('')}
-    </select>` : ''}
-    <datalist id="nomes">${nomes.map((n) => `<option value="${esc(n)}">`).join('')}</datalist>`;
+    </select>` : ''}`;
 }
 
 // ---------- Tela: Histórico ----------
 
 function telaHistorico() {
-  const seteDiasAtras = new Date(Date.now() - 6 * 864e5);
-  const limite = `${seteDiasAtras.getFullYear()}-${String(seteDiasAtras.getMonth() + 1).padStart(2, '0')}-${String(seteDiasAtras.getDate()).padStart(2, '0')}`;
+  const limite = isoDe(new Date(Date.now() - 6 * 864e5));
   const naSemana = state.log.filter((l) => l.date >= limite).length;
 
   let html = `<div class="stats">
@@ -192,9 +322,7 @@ function telaHistorico() {
     <p class="sub">Seus dados ficam só neste celular. Exporte de vez em quando para não perder nada.</p>
     <div class="row">
       <button class="sec" data-act="exportar">Exportar</button>
-      <label class="sec" style="flex:1;display:flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:12px;color:var(--txt);font-size:16px;min-height:44px;cursor:pointer">
-        Importar<input type="file" accept="application/json,.json" data-act="importar" hidden>
-      </label>
+      <label class="botao-arquivo">Importar<input type="file" accept="application/json,.json" data-act="importar" hidden></label>
     </div>
   </div>`;
   return html;
@@ -224,17 +352,29 @@ function acao(nome, el) {
         day: i,
         title: p.title || 'Treino de ' + DIAS[i],
         items: p.exercises.map((e) => ({
-          exId: e.id, name: e.name, reps: e.reps, weight: e.weight, notes: e.notes,
+          exId: e.id, ex: e.ex, name: nomeEx(e), reps: e.reps, weight: e.weight, notes: e.notes,
+          rest: Number(e.rest) || 90,
           done: Array(Math.max(1, Number(e.sets) || 1)).fill(false),
         })),
       };
+      desbloquearAudio();
+      manterTelaLigada();
       break;
     }
 
     case 'serie': {
-      const it = state.session.items[k];
-      it.done[Number(el.dataset.j)] = !it.done[Number(el.dataset.j)];
-      navigator.vibrate?.(15);
+      const s = state.session;
+      const it = s.items[k];
+      const j = Number(el.dataset.j);
+      it.done[j] = !it.done[j];
+      desbloquearAudio();
+      manterTelaLigada();
+      if (it.done[j]) {
+        navigator.vibrate?.(15);
+        const tudoFeito = s.items.every((x) => x.done.every(Boolean));
+        if (tudoFeito) pararDescanso();
+        else iniciarDescanso(it.rest, it.name);
+      }
       break;
     }
 
@@ -256,23 +396,44 @@ function acao(nome, el) {
       if (!algum && !confirm('Nenhuma série marcada. Salvar mesmo assim?')) return;
       state.log.push({ id: uid(), finishedAt: Date.now(), date: s.date, day: s.day, title: s.title, items: s.items });
       state.session = null;
+      pararDescanso();
+      liberarTela();
       break;
     }
 
     case 'descartar':
       if (!confirm('Descartar este treino? Nada será salvo no histórico.')) return;
       state.session = null;
+      pararDescanso();
+      liberarTela();
       break;
 
     case 'editar-dia':
       diaEditando = Number(el.dataset.dia);
       break;
 
-    case 'add-ex':
-      plano.exercises.push({ id: uid(), name: '', sets: 3, reps: '10', weight: '', notes: '' });
+    case 'escolher-ex': {
+      const e = plano.exercises[k];
+      if (el.value === '__outro') {
+        if (e.ex) e.name = ''; // vinha do catálogo: começa o nome em branco
+        e.ex = '';
+        e.custom = true;
+      } else {
+        e.ex = el.value;
+        e.custom = false;
+        e.name = CATALOGO[el.value].nome;
+      }
       salvar();
       render();
-      $app.querySelector(`[data-e="name"][data-k="${plano.exercises.length - 1}"]`)?.focus();
+      if (e.custom) $app.querySelector(`[data-e="name"][data-k="${k}"]`)?.focus();
+      return;
+    }
+
+    case 'add-ex':
+      plano.exercises.push({ id: uid(), ex: '', name: '', sets: 3, reps: '10', weight: '', rest: 90, notes: '' });
+      salvar();
+      render();
+      $app.querySelector(`[data-act="escolher-ex"][data-k="${plano.exercises.length - 1}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
 
     case 'subir':
@@ -284,7 +445,7 @@ function acao(nome, el) {
     }
 
     case 'remover':
-      if (!confirm(`Remover "${plano.exercises[k].name || 'exercício'}"?`)) return;
+      if (!confirm(`Remover "${nomeEx(plano.exercises[k])}"?`)) return;
       plano.exercises.splice(k, 1);
       break;
 
@@ -320,7 +481,7 @@ function acao(nome, el) {
           const s = JSON.parse(txt);
           if (!valido(s)) throw new Error();
           if (!confirm('Substituir todos os dados atuais por este backup?')) return;
-          state = { log: [], session: null, ...s };
+          state = normalizar(s);
           salvar();
           render();
           alert('Backup importado.');
@@ -356,7 +517,7 @@ $app.addEventListener('input', (e) => {
   if (el.dataset.f) {
     plano[el.dataset.f] = el.value;
   } else if (el.dataset.e) {
-    plano.exercises[Number(el.dataset.k)][el.dataset.e] = el.value;
+    plano.exercises[Number(el.dataset.k)][el.dataset.e] = el.dataset.e === 'rest' ? Number(el.value) : el.value;
   } else {
     return;
   }
@@ -376,4 +537,5 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js');
 }
 
+manterTelaLigada();
 render();

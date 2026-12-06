@@ -16,11 +16,19 @@
 <body>
   <header><h1 id="titulo">Hoje</h1></header>
   <main id="app"></main>
+  <div id="descanso" hidden>
+    <div class="d-prog"><div id="d-prog"></div></div>
+    <div class="d-info"><span id="d-nome" class="sub"></span><b id="d-tempo"></b></div>
+    <button data-d="-15">−15s</button>
+    <button data-d="15">+15s</button>
+    <button data-d="pular">Pular</button>
+  </div>
   <nav>
     <button data-tab="hoje">Hoje</button>
     <button data-tab="semana">Semana</button>
     <button data-tab="historico">Histórico</button>
   </nav>
+  <script src="exercicios.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

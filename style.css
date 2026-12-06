@@ -1,4 +1,4 @@
-:root {
+﻿:root {
   --bg: #0f1115;
   --card: #1a1d24;
   --line: #2a2e38;
@@ -137,8 +137,55 @@ nav button.ativo { color: var(--acc); }
   background: var(--acc);
 }
 .chip.on.tem::after { background: var(--acc-txt); }
-.grid2 { display: grid; grid-template-columns: 2fr 1fr; gap: 8px; }
-.grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+/* Animação do exercício: alterna a foto inicial e a final */
+.anim { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 3 / 2; max-height: 220px; }
+.anim img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.anim .fim { animation: movimento 2s infinite; }
+@keyframes movimento {
+  0%, 40% { opacity: 0; }
+  50%, 90% { opacity: 1; }
+  100% { opacity: 0; }
+}
+.mini { width: 40px; height: 28px; border-radius: 6px; object-fit: cover; background: var(--line); flex-shrink: 0; }
+.lista li { align-items: center; }
+.lista li b { flex: 1; }
+
+/* Cronômetro de descanso (fica acima da barra de abas) */
+#descanso {
+  position: fixed;
+  left: 0; right: 0;
+  bottom: calc(52px + env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+}
+#descanso[hidden] { display: none; }
+#descanso.acabou { background: var(--acc); color: var(--acc-txt); }
+#descanso.acabou .sub { color: var(--acc-txt); }
+#descanso button { padding: 8px 10px; font-size: 14px; }
+.d-info { flex: 1; display: flex; flex-direction: column; }
+.d-info b { font-size: 26px; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.d-prog { position: absolute; top: 0; left: 0; right: 0; height: 3px; }
+.d-prog div { height: 100%; background: var(--acc); transition: width .25s linear; }
+body.com-descanso { padding-bottom: calc(150px + env(safe-area-inset-bottom)); }
+
+.botao-arquivo {
+  flex: 1;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--txt);
+  font-size: 16px;
+  min-height: 44px;
+  cursor: pointer;
+}
 
 /* Histórico */
 details summary { list-style: none; display: flex; justify-content: space-between; gap: 8px; cursor: pointer; }
@@ -147,3 +194,5 @@ details[open] summary { margin-bottom: 4px; }
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .stats .card { gap: 2px; }
 .stats b { font-size: 28px; }
+
+button:disabled { opacity: .35; cursor: default; }
