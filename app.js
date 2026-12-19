@@ -12,7 +12,7 @@ const formatarData = (iso) => { const [y, m, d] = iso.split('-'); return `${d}/$
 const fmtTempo = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 const nomeEx = (e) => e.name || CATALOGO[e.ex]?.nome || 'Sem nome';
 const semAcento = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
-const resumo = (e) => `${e.sets || 0}×${e.reps || '?'}${e.weight ? ` · ${e.weight} kg` : ''}`;
+const resumo = (e) => esc(`${e.sets || 0}×${e.reps || '?'}${e.weight ? ` · ${e.weight} kg` : ''}`);
 
 const animacao = (ex) => (ex && CATALOGO[ex]
   ? `<div class="anim"><img src="img/${ex}/0.jpg" alt=""><img src="img/${ex}/1.jpg" alt="" class="fim"></div>`
@@ -34,6 +34,7 @@ function normalizar(s) {
   s = { log: [], session: null, ...s };
   for (const dia of s.plan) {
     delete dia.time;
+    dia.exercises ??= [];
     for (const e of dia.exercises) {
       e.ex ??= '';
       e.rest ??= 90;
@@ -63,9 +64,41 @@ navigator.storage?.persist?.();
 
 const COLUNAS = ['dia', 'treino', 'exercicio', 'series', 'repeticoes', 'carga_kg', 'descanso_s', 'observacao', 'catalogo'];
 
+// Nomes alternativos usados em fichas externas. Sem equivalente, mantém como personalizado.
+const ALIASES_CSV = {
+  'Supino inclinado na máquina': 'Leverage_Incline_Chest_Press',
+  'Puxada com barra neutra': 'V-Bar_Pulldown',
+  'Remada baixa com triângulo': 'Seated_Cable_Rows',
+  'Crucifixo na máquina': 'Butterfly',
+  'Elevação lateral com halteres': 'Side_Lateral_Raise',
+  'Tríceps na polia com corda': 'Triceps_Pushdown_-_Rope_Attachment',
+  'Rosca direta na polia': 'Standing_Biceps_Cable_Curl',
+  'Leg press 45°': 'Leg_Press',
+  'Panturrilha sentada': 'Seated_Calf_Raise',
+  'Supino reto na máquina': 'Machine_Bench_Press',
+  'Desenvolvimento de ombro na máquina': 'Machine_Shoulder_Military_Press',
+  'Elevação lateral na polia': 'Cable_Seated_Lateral_Raise',
+  'Crucifixo inverso na máquina': 'Reverse_Machine_Flyes',
+  'Rosca martelo com halteres': 'Hammer_Curls',
+  'Agachamento Hack': 'Hack_Squat',
+};
+
+async function textoDoArquivo(arquivo) {
+  const bytes = new Uint8Array(await arquivo.arrayBuffer());
+  // O Excel também salva CSV como UTF-16 ou Windows-1252.
+  if ((bytes[0] === 0xff && bytes[1] === 0xfe) || bytes[1] === 0) return new TextDecoder('utf-16le').decode(bytes);
+  if ((bytes[0] === 0xfe && bytes[1] === 0xff) || bytes[0] === 0) return new TextDecoder('utf-16be').decode(bytes);
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { return new TextDecoder('windows-1252').decode(bytes); }
+}
+
 function lerCSV(txt) {
-  txt = txt.replace(/^﻿/, '');
-  const sep = txt.split('\n')[0].includes(';') ? ';' : ',';
+  txt = txt.trimStart();
+  // Alguns arquivos do Excel incluem uma linha "sep=;" antes do cabeçalho.
+  const separador = txt.match(/^sep=([;,\t])[^\S\r\n]*(?:\r\n|\n|\r)/i);
+  if (separador) txt = txt.slice(separador[0].length).trimStart();
+  const cabecalho = txt.split(/\r\n|\n|\r/, 1)[0];
+  const sep = separador?.[1] || (cabecalho.includes(';') ? ';' : cabecalho.includes('\t') ? '\t' : ',');
   const linhas = [];
   let campo = '', linha = [], aspas = false;
   for (let i = 0; i < txt.length; i++) {
@@ -76,8 +109,10 @@ function lerCSV(txt) {
       else campo += c;
     } else if (c === '"') aspas = true;
     else if (c === sep) { linha.push(campo); campo = ''; }
-    else if (c === '\n') { linha.push(campo); linhas.push(linha); linha = []; campo = ''; }
-    else if (c !== '\r') campo += c;
+    else if (c === '\n' || c === '\r') {
+      linha.push(campo); linhas.push(linha); linha = []; campo = '';
+      if (c === '\r' && txt[i + 1] === '\n') i++;
+    } else campo += c;
   }
   linha.push(campo);
   linhas.push(linha);
@@ -87,9 +122,18 @@ function lerCSV(txt) {
 function planoDoCSV(txt) {
   const [cabecalho = [], ...linhas] = lerCSV(txt);
   const col = Object.fromEntries(cabecalho.map((c, i) => [semAcento(c), i]));
-  if (col.dia === undefined || col.exercicio === undefined) throw new Error('O CSV precisa das colunas "dia" e "exercicio".');
+  if (col.dia === undefined || col.exercicio === undefined) {
+    throw new Error(`O CSV precisa das colunas "dia" e "exercicio". Cabeçalhos encontrados: ${cabecalho.join(' | ') || '(arquivo vazio)'}.`);
+  }
   const pegar = (l, c) => (col[c] === undefined ? '' : (l[col[c]] ?? '').trim());
-  const porNome = Object.fromEntries(Object.entries(CATALOGO).map(([id, c]) => [semAcento(c.nome), id]));
+  const porNome = Object.fromEntries([
+    ...Object.entries(ALIASES_CSV).map(([nome, id]) => [semAcento(nome), id]),
+    ...Object.entries(CATALOGO).map(([id, c]) => [semAcento(c.nome), id]),
+  ]);
+  const faixa = (min, max) => min && max && min !== max ? `${min}-${max}` : min || max;
+
+  // Fichas com coluna Ordem podem vir fora de sequência. Sem ela, conserva a ordem do arquivo.
+  if (col.ordem !== undefined) linhas.sort((a, b) => Number(pegar(a, 'ordem')) - Number(pegar(b, 'ordem')));
 
   const plan = Array.from({ length: 7 }, () => ({ title: '', exercises: [] }));
   for (const l of linhas) {
@@ -97,21 +141,28 @@ function planoDoCSV(txt) {
     if (d < 0) throw new Error(`Dia não reconhecido: "${pegar(l, 'dia')}"`);
     const nome = pegar(l, 'exercicio');
     const ex = CATALOGO[pegar(l, 'catalogo')] ? pegar(l, 'catalogo') : porNome[semAcento(nome)] || '';
+    const cargaMin = pegar(l, 'carga inicial minima (kg)');
+    const cargaMax = pegar(l, 'carga inicial maxima (kg)');
+    const descansoMin = pegar(l, 'descanso minimo (s)');
+    const descansoMax = pegar(l, 'descanso maximo (s)');
+    const notas = [pegar(l, 'observacao') || pegar(l, 'observacoes')];
+    if (cargaMin && cargaMax && cargaMin !== cargaMax) notas.push(`Carga inicial: ${faixa(cargaMin, cargaMax)} kg.`);
+    if (descansoMin && descansoMax && descansoMin !== descansoMax) notas.push(`Descanso: ${faixa(descansoMin, descansoMax)} s.`);
     if (pegar(l, 'treino')) plan[d].title = pegar(l, 'treino');
     plan[d].exercises.push({
       id: uid(), ex, custom: !ex, name: nome,
-      sets: Number(pegar(l, 'series')) || 3,
-      reps: pegar(l, 'repeticoes'),
-      weight: pegar(l, 'carga_kg').replace(',', '.'),
-      rest: Number(pegar(l, 'descanso_s')) || 90,
-      notes: pegar(l, 'observacao'),
+      sets: Number(pegar(l, 'series') || pegar(l, 'series efetivas')) || 3,
+      reps: pegar(l, 'repeticoes') || faixa(pegar(l, 'repeticoes minimas'), pegar(l, 'repeticoes maximas')),
+      weight: (pegar(l, 'carga_kg') || cargaMin || cargaMax).replace(',', '.'),
+      rest: Number(pegar(l, 'descanso_s') || descansoMax || descansoMin) || 90,
+      notes: notas.filter(Boolean).join(' '),
     });
   }
   return plan;
 }
 
 function csvDoPlano() {
-  const q = (v) => { v = String(v ?? ''); return /[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  const q = (v) => { v = String(v ?? ''); return /[;"\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
   const linhas = [COLUNAS.join(';')];
   state.plan.forEach((p, d) => p.exercises.forEach((e) => {
     linhas.push([DIAS[d], p.title, nomeEx(e), e.sets, e.reps, e.weight, e.rest, e.notes, e.ex].map(q).join(';'));
@@ -192,13 +243,22 @@ let intervalo = null;
 
 function iniciarDescanso(seg, nome) {
   descanso = { fim: Date.now() + seg * 1000, total: seg, nome };
+  guardarDescanso();
   clearInterval(intervalo);
   intervalo = setInterval(atualizarDescanso, 250);
   atualizarDescanso();
 }
 
+// Guarda o cronômetro na sessão: se o celular fechar o app, ele continua ao reabrir.
+function guardarDescanso() {
+  if (!state.session) return;
+  state.session.descanso = descanso;
+  salvar();
+}
+
 function pararDescanso() {
   descanso = null;
+  guardarDescanso();
   clearInterval(intervalo);
   $descanso.hidden = true;
   document.body.classList.remove('com-descanso');
@@ -213,6 +273,7 @@ function atualizarDescanso() {
   if (resta === 0) {
     clearInterval(intervalo);
     descanso = null;
+    guardarDescanso();
     bip();
     navigator.vibrate?.([400, 150, 400, 150, 400]);
     $descanso.classList.add('acabou');
@@ -236,11 +297,19 @@ $descanso.addEventListener('click', (e) => {
   const d = Number(b.dataset.d);
   descanso.fim = Math.max(Date.now() + 1000, descanso.fim + d * 1000);
   descanso.total = Math.max(descanso.total + d, 1);
+  guardarDescanso();
   atualizarDescanso();
 });
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { manterTelaLigada(); atualizarDescanso(); }
+  if (document.visibilityState !== 'visible') return;
+  manterTelaLigada();
+  atualizarDescanso();
+  // Voltou ao app em outro dia: a aba Hoje mostra o treino do dia certo.
+  if (aba === 'hoje' && !state.session && diaEscolhido !== new Date().getDay()) {
+    diaEscolhido = new Date().getDay();
+    render();
+  }
 });
 
 // ---------- Tela: Hoje ----------
@@ -383,7 +452,7 @@ function telaHistorico() {
     const feitos = l.items.reduce((a, it) => a + it.done.filter(Boolean).length, 0);
     html += `<details class="card">
       <summary><span><b>${formatarData(l.date)}</b> · ${esc(l.title)}</span><span class="sub">${feitos}/${total}</span></summary>
-      <ul class="lista">${l.items.map((it) => `<li><b>${esc(it.name || 'Sem nome')}</b><span>${it.done.filter(Boolean).length}/${it.done.length} × ${esc(it.reps || '?')}${it.weight ? ` · ${it.weight} kg` : ''}</span></li>`).join('')}</ul>
+      <ul class="lista">${l.items.map((it) => `<li><b>${esc(it.name || 'Sem nome')}</b><span>${it.done.filter(Boolean).length}/${it.done.length} × ${esc(it.reps || '?')}${it.weight ? ` · ${esc(it.weight)} kg` : ''}</span></li>`).join('')}</ul>
       <button class="perigo" data-act="apagar-registro" data-id="${l.id}">Apagar registro</button>
     </details>`;
   });
@@ -548,7 +617,7 @@ function acao(nome, el) {
       const arquivo = el.files[0];
       if (!arquivo) return;
       el.value = ''; // permite escolher o mesmo arquivo de novo
-      arquivo.text().then((txt) => {
+      textoDoArquivo(arquivo).then((txt) => {
         const ehJSON = txt.replace(/^﻿/, '').trimStart().startsWith('{');
         try {
           if (ehJSON) {
@@ -569,7 +638,7 @@ function acao(nome, el) {
         } catch (err) {
           alert(`Não deu para importar: ${err.message || 'arquivo inválido.'}`);
         }
-      });
+      }).catch(() => alert('Não deu para ler o arquivo. Selecione o CSV novamente.'));
       return;
     }
 
@@ -594,6 +663,7 @@ $app.addEventListener('change', (e) => {
 // Campos da aba Semana: salva enquanto digita, sem re-render (mantém o foco).
 $app.addEventListener('input', (e) => {
   const el = e.target;
+  if (el.dataset.act === 'peso') { acao('peso', el); return; } // salva a carga sem esperar sair do campo
   const plano = state.plan[diaEditando];
   if (el.dataset.f) {
     plano[el.dataset.f] = el.value;
@@ -616,6 +686,14 @@ document.querySelector('nav').addEventListener('click', (e) => {
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
   navigator.serviceWorker.register('sw.js');
+}
+
+// Reabriu o app no meio de um descanso: o cronômetro continua de onde estava.
+const descansoSalvo = state.session?.descanso;
+if (descansoSalvo?.fim > Date.now()) {
+  descanso = descansoSalvo;
+  intervalo = setInterval(atualizarDescanso, 250);
+  atualizarDescanso();
 }
 
 manterTelaLigada();

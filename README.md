@@ -11,6 +11,12 @@ App pessoal de academia. Sem conta, sem servidor, sem notificações. Os dados f
 
 HTML/CSS/JS puro, sem build. `sw.js` faz o app funcionar offline.
 
+## Importar um programa
+
+Em **Histórico → Importar backup ou CSV**, selecione o arquivo. O CSV substitui o plano da semana e preserva o histórico.
+
+Além do formato exportado pelo app, são aceitas fichas com `Dia`, `Treino`, `Ordem`, `Exercício`, `Séries efetivas`, limites de repetições, carga inicial e descanso, e `Observações`, como `Programa_02_Upper_Lower_PPL.csv`. A carga inicial usa o mínimo informado e o cronômetro usa o descanso máximo; as faixas completas ficam nas observações. Cargas em branco continuam em branco. Exercícios sem equivalente no catálogo ficam como personalizados, com o nome original.
+
 ## Atualizar depois de mudar o código
 
 Ao alterar arquivos, troque `CACHE = 'treino-v1'` em `sw.js` para `v2`, `v3`… e publique de novo.
