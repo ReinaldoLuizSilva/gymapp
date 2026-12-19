@@ -120,6 +120,11 @@ nav button.ativo { color: var(--acc); }
   background: var(--bg);
   border: 2px solid var(--line);
 }
+.serie-box { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 52px; }
+.serie-box .sub { font-size: 12px; min-height: 16px; font-variant-numeric: tabular-nums; }
+.ultima { font-size: 14px; color: var(--txt); background: var(--bg); border-radius: 8px; padding: 6px 10px; }
+.card.aviso { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; }
+.card.aviso button { flex-shrink: 0; }
 .serie.on { background: var(--acc); color: var(--acc-txt); border-color: var(--acc); }
 .ex.completo { border-color: var(--acc); }
 
@@ -196,3 +201,12 @@ details[open] summary { margin-bottom: 4px; }
 .stats b { font-size: 28px; }
 
 button:disabled { opacity: .35; cursor: default; }
+
+/* Gráfico de evolução */
+.grafico { width: 100%; height: auto; display: block; overflow: visible; }
+.grafico text { fill: var(--sub); font-size: 11px; font-variant-numeric: tabular-nums; }
+.grafico .g-grade { stroke: var(--line); stroke-width: 1; }
+.grafico .g-linha { fill: none; stroke: var(--acc); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.grafico .g-ponto { fill: var(--acc); stroke: var(--card); stroke-width: 2; }
+.grafico [data-act] { cursor: pointer; }
+.leitura b { color: var(--txt); font-size: 16px; }

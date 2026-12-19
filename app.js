@@ -14,6 +14,35 @@ const nomeEx = (e) => e.name || CATALOGO[e.ex]?.nome || 'Sem nome';
 const semAcento = (s) => String(s ?? '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 const resumo = (e) => esc(`${e.sets || 0}×${e.reps || '?'}${e.weight ? ` · ${e.weight} kg` : ''}`);
 
+const DIA_MS = 864e5;
+const horaDe = (t) => new Date(t).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+const minutos = (ms) => Math.max(1, Math.round(ms / 60000));
+const duracao = (l) => (l.startedAt && l.finishedAt ? ` · ${minutos(l.finishedAt - l.startedAt)} min` : '');
+const numKg = (v) => Number(String(v ?? '').replace(',', '.'));
+
+// Mesmo exercício em treinos diferentes: pelo catálogo, ou pelo nome se for personalizado.
+const chaveEx = (it) => it.ex || 'nome:' + semAcento(it.name);
+
+// Carga de cada série feita (registros antigos só têm uma carga para o exercício).
+const cargasFeitas = (it) => it.done.flatMap((d, j) => (d ? [it.pesos?.[j] ?? it.weight] : []));
+function textoCargas(it) {
+  const ps = cargasFeitas(it).filter((p) => p !== '' && p != null);
+  if (!ps.length) return '';
+  return new Set(ps).size === 1 ? `${ps[0]} kg` : `${ps.join(' / ')} kg`;
+}
+
+const registrosOrdenados = () => [...state.log].sort((a, b) => b.date.localeCompare(a.date) || b.finishedAt - a.finishedAt);
+
+// O registro mais recente desse exercício com alguma série feita.
+function ultimaVez(it) {
+  const chave = chaveEx(it);
+  for (const l of registrosOrdenados()) {
+    const anterior = l.items.find((x) => chaveEx(x) === chave && x.done.some(Boolean));
+    if (anterior) return { date: l.date, it: anterior };
+  }
+  return null;
+}
+
 const animacao = (ex) => (ex && CATALOGO[ex]
   ? `<div class="anim"><img src="img/${ex}/0.jpg" alt=""><img src="img/${ex}/1.jpg" alt="" class="fim"></div>`
   : '');
@@ -325,12 +354,24 @@ function telaHoje() {
   if (feitos.length) {
     html += `<div class="card ok">✓ Treino concluído hoje: ${esc(feitos.map((l) => l.title).join(', '))}</div>`;
   }
+  html += lembreteBackup();
   html += cardPlano(diaEscolhido);
   html += `<label>Treinar outro dia
     <select data-act="escolher-dia">
       ${DIAS.map((d, i) => `<option value="${i}" ${i === diaEscolhido ? 'selected' : ''}>${d}${state.plan[i].title ? ' — ' + esc(state.plan[i].title) : ''}${i === diaHoje ? ' (hoje)' : ''}</option>`).join('')}
     </select></label>`;
   return html;
+}
+
+// Aviso discreto dentro do app (sem notificação) quando o backup está velho.
+function lembreteBackup() {
+  if (!state.log.length) return '';
+  const dias = state.lastBackup ? Math.floor((Date.now() - state.lastBackup) / DIA_MS) : null;
+  if (dias !== null && dias < 14) return '';
+  return `<div class="card aviso">
+    <span>${dias === null ? 'Você ainda não fez backup.' : `Último backup há ${dias} dias.`} Os dados ficam só neste celular.</span>
+    <button class="sec" data-act="exportar">Fazer backup</button>
+  </div>`;
 }
 
 function cardPlano(i) {
@@ -352,7 +393,8 @@ function cardPlano(i) {
 function telaSessao(s) {
   const total = s.items.reduce((a, it) => a + it.done.length, 0);
   const feitos = s.items.reduce((a, it) => a + it.done.filter(Boolean).length, 0);
-  let html = `<p class="sub">${esc(s.title)} · ${formatarData(s.date)}</p>
+  const tempo = s.startedAt ? ` · começou ${horaDe(s.startedAt)} (${minutos(Date.now() - s.startedAt)} min)` : '';
+  let html = `<p class="sub">${esc(s.title)} · ${formatarData(s.date)}${tempo}</p>
     <div class="progresso"><div style="width:${total ? (feitos / total) * 100 : 0}%"></div></div>
     <p class="sub">${feitos} de ${total} séries</p>`;
 
@@ -365,7 +407,11 @@ function telaSessao(s) {
         <label class="kg"><input type="number" inputmode="decimal" step="0.5" min="0" value="${esc(it.weight)}" data-act="peso" data-k="${k}"> kg</label>
       </div>
       <p class="sub">${esc(it.reps || '?')} repetições · descanso ${fmtTempo(it.rest)}${it.notes ? ' · ' + esc(it.notes) : ''}</p>
-      <div class="series">${it.done.map((d, j) => `<button class="serie ${d ? 'on' : ''}" data-act="serie" data-k="${k}" data-j="${j}">${j + 1}</button>`).join('')}</div>
+      ${linhaUltimaVez(it)}
+      <div class="series">${it.done.map((d, j) => `<div class="serie-box">
+        <button class="serie ${d ? 'on' : ''}" data-act="serie" data-k="${k}" data-j="${j}">${j + 1}</button>
+        <span class="sub">${d && it.pesos?.[j] ? esc(it.pesos[j]) : ''}</span>
+      </div>`).join('')}</div>
     </div>`;
   });
 
@@ -374,6 +420,14 @@ function telaSessao(s) {
     <button class="sec" data-act="descartar">Descartar</button>
   </div>`;
   return html;
+}
+
+function linhaUltimaVez(it) {
+  const u = ultimaVez(it);
+  if (!u) return '';
+  const feitas = u.it.done.filter(Boolean).length;
+  const cargas = textoCargas(u.it);
+  return `<p class="ultima">Última vez (${formatarData(u.date).slice(0, 5)}): ${feitas}/${u.it.done.length} séries × ${esc(u.it.reps || '?')}${cargas ? ' · ' + esc(cargas) : ''}</p>`;
 }
 
 // ---------- Tela: Semana ----------
@@ -447,12 +501,14 @@ function telaHistorico() {
     html += '<div class="card vazio"><p class="sub">Nenhum treino registrado ainda. Finalize um treino na aba Hoje.</p></div>';
   }
 
-  [...state.log].sort((a, b) => b.date.localeCompare(a.date) || b.finishedAt - a.finishedAt).forEach((l) => {
+  html += cardEvolucao();
+
+  registrosOrdenados().forEach((l) => {
     const total = l.items.reduce((a, it) => a + it.done.length, 0);
     const feitos = l.items.reduce((a, it) => a + it.done.filter(Boolean).length, 0);
     html += `<details class="card">
-      <summary><span><b>${formatarData(l.date)}</b> · ${esc(l.title)}</span><span class="sub">${feitos}/${total}</span></summary>
-      <ul class="lista">${l.items.map((it) => `<li><b>${esc(it.name || 'Sem nome')}</b><span>${it.done.filter(Boolean).length}/${it.done.length} × ${esc(it.reps || '?')}${it.weight ? ` · ${esc(it.weight)} kg` : ''}</span></li>`).join('')}</ul>
+      <summary><span><b>${formatarData(l.date)}</b> · ${esc(l.title)}${duracao(l)}</span><span class="sub">${feitos}/${total}</span></summary>
+      <ul class="lista">${l.items.map((it) => `<li><b>${esc(it.name || 'Sem nome')}</b><span>${it.done.filter(Boolean).length}/${it.done.length} × ${esc(it.reps || '?')}${textoCargas(it) ? ` · ${esc(textoCargas(it))}` : ''}</span></li>`).join('')}</ul>
       <button class="perigo" data-act="apagar-registro" data-id="${l.id}">Apagar registro</button>
     </details>`;
   });
@@ -468,6 +524,66 @@ function telaHistorico() {
     <label class="botao-arquivo">Importar backup ou CSV<input type="file" accept=".json,.csv,application/json,text/csv" data-act="importar" hidden></label>
   </div>`;
   return html;
+}
+
+// ---------- Gráfico de evolução de carga ----------
+
+let exGrafico = null; // chave do exercício escolhido
+let pontoGrafico = null; // índice do ponto tocado (padrão: o último)
+
+// Por exercício: maior carga feita em cada treino, em ordem de data.
+function historicoDeCargas() {
+  const porEx = new Map();
+  for (const l of [...registrosOrdenados()].reverse()) {
+    for (const it of l.items) {
+      const kgs = cargasFeitas(it).map(numKg).filter((n) => n > 0);
+      if (!kgs.length) continue;
+      const chave = chaveEx(it);
+      if (!porEx.has(chave)) porEx.set(chave, { nome: it.name || 'Sem nome', pontos: [] });
+      porEx.get(chave).pontos.push({ date: l.date, kg: Math.max(...kgs) });
+    }
+  }
+  return porEx;
+}
+
+function cardEvolucao() {
+  const porEx = historicoDeCargas();
+  if (!porEx.size) return '';
+  if (!porEx.has(exGrafico)) { exGrafico = [...porEx.keys()][0]; pontoGrafico = null; }
+  const { pontos } = porEx.get(exGrafico);
+  const sel = pontoGrafico ?? pontos.length - 1;
+  const p = pontos[Math.min(sel, pontos.length - 1)];
+  const opcoes = [...porEx].sort((a, b) => a[1].nome.localeCompare(b[1].nome));
+  return `<div class="card">
+    <h3>Evolução da carga</h3>
+    <select data-act="grafico-ex">${opcoes.map(([k, v]) => `<option value="${esc(k)}" ${k === exGrafico ? 'selected' : ''}>${esc(v.nome)}</option>`).join('')}</select>
+    ${graficoSVG(pontos, sel)}
+    <p class="sub leitura"><b>${p.kg} kg</b> em ${formatarData(p.date)} · maior carga do treino${pontos.length > 1 ? ' · toque nos pontos' : ''}</p>
+  </div>`;
+}
+
+function graficoSVG(pontos, sel) {
+  const L = 34, R = 10, T = 10, B = 22, W = 320, H = 150;
+  const ts = pontos.map((p) => new Date(p.date + 'T12:00').getTime());
+  const kgs = pontos.map((p) => p.kg);
+  let lo = Math.min(...kgs), hi = Math.max(...kgs);
+  if (hi - lo < 4) { lo -= 2; hi += 2; }
+  const passo = Math.ceil((hi - lo) / 3 / 2.5) * 2.5; // linhas de grade em múltiplos de 2,5 kg
+  lo = Math.max(0, Math.floor(lo / passo) * passo);
+  hi = lo + passo * 3;
+  const t0 = ts[0], t1 = ts[ts.length - 1];
+  const x = (t) => (t1 === t0 ? (L + W - R) / 2 : L + ((t - t0) / (t1 - t0)) * (W - L - R));
+  const y = (kg) => T + (1 - (kg - lo) / (hi - lo)) * (H - T - B);
+  const grade = [0, 1, 2, 3].map((i) => lo + passo * i).map((v) =>
+    `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" class="g-grade"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`).join('');
+  const linha = pontos.length > 1 ? `<polyline class="g-linha" points="${pontos.map((p, i) => `${x(ts[i])},${y(p.kg)}`).join(' ')}"/>` : '';
+  const marcas = pontos.map((p, i) => `<g data-act="grafico-ponto" data-i="${i}">
+      <circle cx="${x(ts[i])}" cy="${y(p.kg)}" r="16" fill="transparent"/>
+      <circle cx="${x(ts[i])}" cy="${y(p.kg)}" r="${i === sel ? 6 : 4}" class="g-ponto"/>
+    </g>`).join('');
+  const datas = `<text x="${L}" y="${H - 4}">${formatarData(pontos[0].date).slice(0, 5)}</text>`
+    + (pontos.length > 1 ? `<text x="${W - R}" y="${H - 4}" text-anchor="end">${formatarData(pontos[pontos.length - 1].date).slice(0, 5)}</text>` : '');
+  return `<svg class="grafico" viewBox="0 0 ${W} ${H}" role="img" aria-label="Maior carga por treino, em kg">${grade}${linha}${marcas}${datas}</svg>`;
 }
 
 // ---------- Ações ----------
@@ -491,6 +607,7 @@ function acao(nome, el) {
       const p = state.plan[i];
       state.session = {
         date: hojeISO(),
+        startedAt: Date.now(),
         day: i,
         title: p.title || 'Treino de ' + DIAS[i],
         items: p.exercises.map((e) => ({
@@ -509,6 +626,8 @@ function acao(nome, el) {
       const it = s.items[k];
       const j = Number(el.dataset.j);
       it.done[j] = !it.done[j];
+      it.pesos ??= [];
+      it.pesos[j] = it.done[j] ? it.weight : null; // guarda a carga usada nesta série
       desbloquearAudio();
       manterTelaLigada();
       if (it.done[j]) {
@@ -536,7 +655,7 @@ function acao(nome, el) {
       const s = state.session;
       const algum = s.items.some((it) => it.done.some(Boolean));
       if (!algum && !confirm('Nenhuma série marcada. Salvar mesmo assim?')) return;
-      state.log.push({ id: uid(), finishedAt: Date.now(), date: s.date, day: s.day, title: s.title, items: s.items });
+      state.log.push({ id: uid(), startedAt: s.startedAt, finishedAt: Date.now(), date: s.date, day: s.day, title: s.title, items: s.items });
       state.session = null;
       pararDescanso();
       liberarTela();
@@ -605,7 +724,21 @@ function acao(nome, el) {
       state.log = state.log.filter((l) => l.id !== el.dataset.id);
       break;
 
+    case 'grafico-ex':
+      exGrafico = el.value;
+      pontoGrafico = null;
+      render();
+      return;
+
+    case 'grafico-ponto':
+      pontoGrafico = Number(el.dataset.i);
+      render();
+      return;
+
     case 'exportar':
+      state.lastBackup = Date.now();
+      salvar();
+      render();
       baixar(JSON.stringify(state, null, 2), `treino-backup-${hojeISO()}.json`, 'application/json');
       return;
 
@@ -651,8 +784,7 @@ function acao(nome, el) {
 
 $app.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
-  if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.disabled) return;
-  acao(el.dataset.act, el);
+  if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT' || el.disabled) return;  acao(el.dataset.act, el);
 });
 
 $app.addEventListener('change', (e) => {
