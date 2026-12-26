@@ -276,6 +276,7 @@ function iniciarDescanso(seg, nome) {
   clearInterval(intervalo);
   intervalo = setInterval(atualizarDescanso, 250);
   atualizarDescanso();
+  atualizarTelaBloqueada();
 }
 
 // Guarda o cronômetro na sessão: se o celular fechar o app, ele continua ao reabrir.
@@ -290,7 +291,18 @@ function pararDescanso() {
   guardarDescanso();
   clearInterval(intervalo);
   $descanso.hidden = true;
+  $descanso.classList.remove('acabou');
   document.body.classList.remove('com-descanso');
+  atualizarTelaBloqueada();
+}
+
+function ajustarDescanso(d) {
+  if (!descanso) return;
+  descanso.fim = Math.max(Date.now() + 1000, descanso.fim + d * 1000);
+  descanso.total = Math.max(descanso.total + d, 1);
+  guardarDescanso();
+  atualizarDescanso();
+  atualizarTelaBloqueada();
 }
 
 function atualizarDescanso() {
@@ -309,7 +321,8 @@ function atualizarDescanso() {
     $dNome.textContent = 'Descanso acabou';
     $dTempo.textContent = 'Bora! 💪';
     $dProg.style.width = '100%';
-    setTimeout(() => { if (!descanso) { pararDescanso(); $descanso.classList.remove('acabou'); } }, 5000);
+    atualizarTelaBloqueada();
+    setTimeout(() => { if (!descanso) pararDescanso(); }, 5000);
     return;
   }
   $descanso.classList.remove('acabou');
@@ -321,14 +334,144 @@ function atualizarDescanso() {
 $descanso.addEventListener('click', (e) => {
   const b = e.target.closest('[data-d]');
   if (!b) return;
-  if (b.dataset.d === 'pular') { pararDescanso(); $descanso.classList.remove('acabou'); return; }
-  if (!descanso) return;
-  const d = Number(b.dataset.d);
-  descanso.fim = Math.max(Date.now() + 1000, descanso.fim + d * 1000);
-  descanso.total = Math.max(descanso.total + d, 1);
-  guardarDescanso();
-  atualizarDescanso();
+  if (b.dataset.d === 'pular') pararDescanso();
+  else ajustarDescanso(Number(b.dataset.d));
 });
+
+// ---------- Séries ----------
+
+// Próxima série a fazer: continua no exercício da última série marcada; se ele acabou, o primeiro com série pendente.
+function serieAtual(s) {
+  const pendente = (k) => s.items[k]?.done.includes(false);
+  const k = pendente(s.atual) ? s.atual : s.items.findIndex((_, i) => pendente(i));
+  return k < 0 ? null : { k, j: s.items[k].done.indexOf(false) };
+}
+
+function marcarSerie(k, j) {
+  const s = state.session;
+  const it = s.items[k];
+  it.done[j] = !it.done[j];
+  it.pesos ??= [];
+  it.pesos[j] = it.done[j] ? it.weight : null; // guarda a carga usada nesta série
+  s.feitas = (s.feitas ?? []).filter(([a, b]) => a !== k || b !== j);
+  if (!it.done[j]) return;
+  s.feitas.push([k, j]);
+  s.atual = k;
+  navigator.vibrate?.(15);
+  if (s.items.every((x) => x.done.every(Boolean))) pararDescanso();
+  else iniciarDescanso(it.rest, it.name);
+}
+
+// ---------- Tela bloqueada ----------
+// O Android mostra controles de mídia na tela bloqueada enquanto a página toca áudio.
+// Um áudio inaudível em loop mantém esses controles e o cronômetro funcionando com a tela apagada.
+// ⏭ conclui a série atual (ou pula o descanso), ⏮ desfaz a última série, ⏩/⏪ mudam o descanso em 15s.
+
+const midia = navigator.mediaSession;
+let $som = null;
+let metadadosAtuais = '';
+
+// WAV de 10 s quase em silêncio. O Android só mostra os controles para áudio com mais de 5 s.
+function audioInaudivel() {
+  const taxa = 8000, n = taxa * 10;
+  const v = new DataView(new ArrayBuffer(44 + n * 2));
+  const txt = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  txt(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); txt(8, 'WAVE');
+  txt(12, 'fmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, taxa, true); v.setUint32(28, taxa * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+  txt(36, 'data'); v.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) v.setInt16(44 + i * 2, i % 2 ? 1 : -1, true); // amplitude mínima: não é silêncio absoluto
+  return URL.createObjectURL(new Blob([v.buffer], { type: 'audio/wav' }));
+}
+
+// Precisa ser chamado num toque do usuário.
+function ligarTelaBloqueada() {
+  if (!midia || !state.session) return;
+  if (!$som) {
+    $som = new Audio(audioInaudivel());
+    $som.loop = true;
+  }
+  if ($som.paused) $som.play().then(atualizarTelaBloqueada, () => {});
+  else atualizarTelaBloqueada();
+}
+
+function desligarTelaBloqueada() {
+  $som?.pause();
+  metadadosAtuais = '';
+  if (!midia) return;
+  midia.metadata = null;
+  midia.playbackState = 'none';
+  try { midia.setPositionState(); } catch { /* sem barra */ }
+}
+
+function atualizarTelaBloqueada() {
+  const s = state.session;
+  if (!midia || !s || !$som || $som.paused) return;
+  const a = serieAtual(s);
+  const it = a && s.items[a.k];
+  let title, artist;
+  if (!a) {
+    title = 'Treino completo ✓';
+    artist = 'Abra o app para finalizar';
+  } else {
+    const serie = `${it.name} · série ${a.j + 1}/${it.done.length}`;
+    const detalhe = `${it.reps || '?'} reps${it.weight ? ` · ${it.weight} kg` : ''}`;
+    if (descanso) { title = 'Descanso'; artist = `Próxima: ${serie} · ${detalhe}`; }
+    else { title = serie; artist = `${detalhe} · ⏭ conclui a série`; }
+  }
+  const capa = new URL(it?.ex && CATALOGO[it.ex] ? `img/${it.ex}/0.jpg` : 'icon-512.png', location.href).href;
+  const chave = [title, artist, capa].join('|');
+  if (chave !== metadadosAtuais) {
+    metadadosAtuais = chave;
+    midia.metadata = new MediaMetadata({ title, artist, album: s.title, artwork: [{ src: capa }] });
+  }
+  midia.playbackState = 'playing';
+  // A barra mostra o descanso; fora dele, o tempo de treino (em blocos de 1 h).
+  try {
+    if (descanso) {
+      const pos = Math.min(descanso.total, Math.max(0, descanso.total - (descanso.fim - Date.now()) / 1000));
+      midia.setPositionState({ duration: descanso.total, position: pos, playbackRate: 1 });
+    } else {
+      const pos = Math.max(0, (Date.now() - (s.startedAt || Date.now())) / 1000);
+      midia.setPositionState({ duration: Math.ceil((pos + 1) / 3600) * 3600, position: pos, playbackRate: 1 });
+    }
+  } catch { /* sem barra */ }
+}
+
+function concluirSerieAtual() {
+  if (!state.session) return;
+  if (descanso) { pararDescanso(); return; }
+  const a = serieAtual(state.session);
+  if (!a) return;
+  marcarSerie(a.k, a.j);
+  salvar();
+  render();
+}
+
+function desfazerUltimaSerie() {
+  const s = state.session;
+  const ultima = s?.feitas?.at(-1);
+  if (!ultima || !s.items[ultima[0]]?.done[ultima[1]]) return;
+  marcarSerie(...ultima);
+  s.atual = ultima[0];
+  pararDescanso();
+  salvar();
+  render();
+}
+
+if (midia) {
+  const acaoMidia = (nome, fn) => { try { midia.setActionHandler(nome, fn); } catch { /* não suportado */ } };
+  acaoMidia('nexttrack', concluirSerieAtual);
+  acaoMidia('previoustrack', desfazerUltimaSerie);
+  acaoMidia('seekforward', () => ajustarDescanso(15));
+  acaoMidia('seekbackward', () => ajustarDescanso(-15));
+  // Play/pause não param o treino: o áudio precisa continuar para os controles ficarem na tela.
+  acaoMidia('play', () => $som?.play().then(atualizarTelaBloqueada, () => {}));
+  acaoMidia('pause', () => $som?.play().then(atualizarTelaBloqueada, () => {}));
+}
+
+// Qualquer toque durante o treino religa o áudio (ex.: depois de reabrir o app).
+document.addEventListener('click', () => { if (state.session) { desbloquearAudio(); ligarTelaBloqueada(); } });
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
@@ -415,7 +558,8 @@ function telaSessao(s) {
     </div>`;
   });
 
-  html += `<div class="row">
+  html += `<p class="sub dica">${midia ? 'Com a tela bloqueada: ⏭ conclui a série ou pula o descanso, ⏮ desfaz a última série.' : ''}</p>
+    <div class="row">
     <button class="primario" data-act="finalizar">Finalizar treino</button>
     <button class="sec" data-act="descartar">Descartar</button>
   </div>`;
@@ -621,23 +765,11 @@ function acao(nome, el) {
       break;
     }
 
-    case 'serie': {
-      const s = state.session;
-      const it = s.items[k];
-      const j = Number(el.dataset.j);
-      it.done[j] = !it.done[j];
-      it.pesos ??= [];
-      it.pesos[j] = it.done[j] ? it.weight : null; // guarda a carga usada nesta série
+    case 'serie':
       desbloquearAudio();
       manterTelaLigada();
-      if (it.done[j]) {
-        navigator.vibrate?.(15);
-        const tudoFeito = s.items.every((x) => x.done.every(Boolean));
-        if (tudoFeito) pararDescanso();
-        else iniciarDescanso(it.rest, it.name);
-      }
+      marcarSerie(k, Number(el.dataset.j));
       break;
-    }
 
     case 'peso': {
       // Ajustar a carga no treino também atualiza o plano, para a próxima vez.
@@ -648,6 +780,7 @@ function acao(nome, el) {
         if (ex) ex.weight = el.value;
       }
       salvar();
+      atualizarTelaBloqueada();
       return; // sem re-render para não perder o foco
     }
 
@@ -659,6 +792,7 @@ function acao(nome, el) {
       state.session = null;
       pararDescanso();
       liberarTela();
+      desligarTelaBloqueada();
       break;
     }
 
@@ -667,6 +801,7 @@ function acao(nome, el) {
       state.session = null;
       pararDescanso();
       liberarTela();
+      desligarTelaBloqueada();
       break;
 
     case 'editar-dia':
