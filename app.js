@@ -218,8 +218,13 @@ const $app = document.getElementById('app');
 function render() {
   document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('ativo', b.dataset.tab === aba));
   document.getElementById('titulo').textContent = { hoje: 'Hoje', semana: 'Minha semana', historico: 'Histórico' }[aba];
-  $app.innerHTML = aba === 'hoje' ? telaHoje() : aba === 'semana' ? telaSemana() : telaHistorico();
+  const aviso = atualizacaoPronta
+    ? '<div class="card aviso"><span>Versão nova baixada.</span><button class="sec" data-act="recarregar">Atualizar agora</button></div>'
+    : '';
+  $app.innerHTML = aviso + (aba === 'hoje' ? telaHoje() : aba === 'semana' ? telaSemana() : telaHistorico());
 }
+
+let atualizacaoPronta = false;
 
 // ---------- Som, vibração e tela ligada ----------
 
@@ -666,7 +671,8 @@ function telaHistorico() {
       <button class="sec" data-act="exportar-csv">Treino (CSV)</button>
     </div>
     <label class="botao-arquivo">Importar backup ou CSV<input type="file" accept=".json,.csv,application/json,text/csv" data-act="importar" hidden></label>
-  </div>`;
+  </div>
+  <p class="sub versao">Versão ${esc(typeof VERSAO === 'string' ? VERSAO : '?')}</p>`;
   return html;
 }
 
@@ -877,6 +883,10 @@ function acao(nome, el) {
       baixar(JSON.stringify(state, null, 2), `treino-backup-${hojeISO()}.json`, 'application/json');
       return;
 
+    case 'recarregar':
+      location.reload();
+      return;
+
     case 'exportar-csv':
       baixar(csvDoPlano(), `treino-semana-${hojeISO()}.csv`, 'text/csv;charset=utf-8');
       return;
@@ -952,7 +962,17 @@ document.querySelector('nav').addEventListener('click', (e) => {
 });
 
 if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-  navigator.serviceWorker.register('sw.js');
+  const jaTinhaVersao = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register('sw.js').then((reg) => {
+    // Procura versão nova sempre que o app volta para a frente.
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+  });
+  // Versão nova instalada: a tela atual ainda roda a antiga até recarregar.
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!jaTinhaVersao || atualizacaoPronta) return;
+    atualizacaoPronta = true;
+    render();
+  });
 }
 
 // Reabriu o app no meio de um descanso: o cronômetro continua de onde estava.

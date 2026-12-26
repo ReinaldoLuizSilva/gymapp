@@ -20,8 +20,8 @@ Além do formato exportado pelo app, são aceitas fichas com `Dia`, `Treino`, `O
 
 ## Atualizar depois de mudar o código
 
-Ao alterar arquivos, troque `CACHE = 'treino-v1'` em `sw.js` para `v2`, `v3`… e publique de novo.
-O celular pega a versão nova na segunda vez que abrir o app.
+Ao alterar arquivos, troque `VERSAO` em `versao.js` (`v9`, `v10`…) e publique de novo. O `sw.js` usa esse valor no nome do cache, e a versão aparece no fim da aba Histórico.
+Quando o celular baixa a versão nova, o app mostra o aviso "Versão nova baixada" com o botão "Atualizar agora".
 
 ## Créditos
 

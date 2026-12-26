@@ -210,3 +210,4 @@ button:disabled { opacity: .35; cursor: default; }
 .grafico .g-ponto { fill: var(--acc); stroke: var(--card); stroke-width: 2; }
 .grafico [data-act] { cursor: pointer; }
 .leitura b { color: var(--txt); font-size: 16px; }
+.versao { text-align: center; padding: 4px 0 8px; }
